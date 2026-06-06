@@ -5,11 +5,12 @@
 #   1. 由配置变量算出 IMAGE_URI。
 #   2. 强制 WEIGHT_REVISION（可复现构建必填）。
 #   3. 确认 AR 仓库存在（仅 CONFIRM_CREATE_AR=yes 时创建）。
-#   4. configure-docker。
-#   5. docker build（转发 WEIGHT_REVISION）。
-#   6. 可选本地 warmup 冒烟（RUN_SMOKE=yes）。
-#   7. docker push。
-#   8. 取 digest 并 kustomize edit set image 钉死。
+#   4. gcloud builds submit：在 AR_PROJECT 服务端 docker build（转发 WEIGHT_REVISION）、
+#      可选服务端 warmup 冒烟（RUN_SMOKE=yes）、并在成功后 push（见 docker/cloudbuild.yaml）。
+#   5. 取 digest 并 kustomize edit set image 钉死。
+#
+# 注：构建在 Cloud Build 上进行，本机无需 docker daemon；要求 AR_PROJECT 已启用 Cloud Build API，
+#     其 Cloud Build 服务账号对 AR 仓库有 artifactregistry.writer，运行者有 cloudbuild.builds.editor。
 #
 # 幂等可重跑：重跑会重建/重推/重新钉新 digest；仓库已存在时创建是 no-op。
 set -euo pipefail
@@ -25,7 +26,6 @@ require_var IMAGE_TAG
 
 # 1. 算出滚动 tag 的镜像 URI。
 IMAGE_URI="${AR_LOCATION}-docker.pkg.dev/${AR_PROJECT}/${AR_REPO}/${IMAGE_NAME}:${IMAGE_TAG}"
-AR_HOST="${AR_LOCATION}-docker.pkg.dev"
 echo "==> IMAGE_URI = ${IMAGE_URI}"
 
 # 2. 强制 WEIGHT_REVISION（必填）。可复现/生产构建必须钉权重 commit SHA。
@@ -54,82 +54,24 @@ else
       --project "${AR_PROJECT}"
   else
     echo "ERROR: AR repo '${AR_REPO}' does not exist and CONFIRM_CREATE_AR is not 'yes'." >&2
-    echo "       To create it, either set CONFIRM_CREATE_AR=yes in config.env, or run:" >&2
+    echo "       To create it, either set CONFIRM_CREATE_AR=yes in config, or run:" >&2
     echo "         gcloud artifacts repositories create \"${AR_REPO}\" \\" >&2
     echo "           --repository-format=docker --location \"${AR_LOCATION}\" --project \"${AR_PROJECT}\"" >&2
     exit 1
   fi
 fi
 
-# 4. 为 AR host 配置 docker 认证。
-echo "==> gcloud auth configure-docker ${AR_HOST}"
-gcloud auth configure-docker "${AR_HOST}" --quiet
+# 4. 用 Cloud Build 在服务端构建（可选冒烟）并推送 —— 本机无需 docker daemon。
+#    WEIGHT_REVISION / IMAGE_URI / RUN_SMOKE 经 --substitutions 透传给 docker/cloudbuild.yaml；
+#    冒烟由 RUN_SMOKE=yes 门控（在 CB worker 的 CPU 上断言 1024 维非全零）；
+#    push 由 cloudbuild.yaml 的 images: 在所有 step 成功后执行（冒烟失败则不推）。
+echo "==> Cloud Build submit (project=${AR_PROJECT}, RUN_SMOKE=${RUN_SMOKE:-no})"
+gcloud builds submit "${DEMO_ROOT}/docker" \
+  --project "${AR_PROJECT}" \
+  --config "${DEMO_ROOT}/docker/cloudbuild.yaml" \
+  --substitutions=_IMAGE_URI="${IMAGE_URI}",_WEIGHT_REVISION="${WEIGHT_REVISION}",_RUN_SMOKE="${RUN_SMOKE:-no}"
 
-# 5. 构建镜像（权重烤入；转发 WEIGHT_REVISION）。
-echo "==> docker build (build-arg WEIGHT_REVISION=${WEIGHT_REVISION})"
-docker build \
-  --build-arg WEIGHT_REVISION="${WEIGHT_REVISION}" \
-  -t "${IMAGE_URI}" \
-  "${DEMO_ROOT}/docker"
-
-# 6. 可选本地 warmup 冒烟（默认关）。RUN_SMOKE=yes 时在构建主机 CPU 上拉起镜像、等 /health、发一条中文、断言 1024 维非全零向量，然后停容器。
-if [[ "${RUN_SMOKE:-no}" == "yes" ]]; then
-  require_var LOCAL_PORT
-  SMOKE_CID=""
-  # 自清理：退出时总是停掉冒烟容器。
-  cleanup_smoke() {
-    if [[ -n "${SMOKE_CID}" ]]; then
-      echo "==> Stopping local smoke container ${SMOKE_CID}"
-      docker rm -f "${SMOKE_CID}" >/dev/null 2>&1 || true
-    fi
-  }
-  trap cleanup_smoke EXIT
-
-  echo "==> Local warmup smoke: starting container on ${LOCAL_PORT}:80"
-  SMOKE_CID="$(docker run -d --rm -p "${LOCAL_PORT}:80" "${IMAGE_URI}" \
-    --model-id /models/Qwen3-Embedding-0.6B --auto-truncate)"
-
-  echo "==> Polling http://127.0.0.1:${LOCAL_PORT}/health (bounded ~5 min)"
-  smoke_ready="no"
-  for _ in $(seq 1 60); do
-    if curl -sf "127.0.0.1:${LOCAL_PORT}/health" >/dev/null 2>&1; then
-      smoke_ready="yes"
-      break
-    fi
-    sleep 5
-  done
-  if [[ "${smoke_ready}" != "yes" ]]; then
-    echo "ERROR: smoke container did not become healthy within ~5 min." >&2
-    docker logs "${SMOKE_CID}" 2>&1 | tail -n 50 >&2 || true
-    exit 1
-  fi
-
-  echo "==> Smoke POST /v1/embeddings (Chinese input)"
-  SMOKE_RESP="$(curl -sf -X POST "127.0.0.1:${LOCAL_PORT}/v1/embeddings" \
-    -H 'Content-Type: application/json' \
-    -d '{"input":"这是一条中文 post 内容","model":"Qwen/Qwen3-Embedding-0.6B"}')"
-
-  # 断言长度 1024 且非全零（防 null 向量失败模式）。
-  SMOKE_LEN="$(printf '%s' "${SMOKE_RESP}" | jq '.data[0].embedding | length')"
-  SMOKE_NONZERO="$(printf '%s' "${SMOKE_RESP}" | jq 'any(.data[0].embedding[]; . != 0)')"
-  if [[ "${SMOKE_LEN}" != "1024" ]]; then
-    echo "ERROR: smoke embedding length=${SMOKE_LEN}, expected 1024." >&2
-    exit 1
-  fi
-  if [[ "${SMOKE_NONZERO}" != "true" ]]; then
-    echo "ERROR: smoke embedding is all zeros (suspect fp16 on CPU)." >&2
-    exit 1
-  fi
-  echo "    Smoke OK: length=1024, non-zero vector."
-  cleanup_smoke
-  trap - EXIT
-fi
-
-# 7. 推送镜像。
-echo "==> docker push ${IMAGE_URI}"
-docker push "${IMAGE_URI}"
-
-# 8. 把部署钉到推送后的 digest。
+# 5. 把部署钉到推送后的 digest。
 echo "==> Resolving pushed image digest"
 IMAGE_DIGEST="$(gcloud artifacts docker images describe "${IMAGE_URI}" \
   --project "${AR_PROJECT}" \

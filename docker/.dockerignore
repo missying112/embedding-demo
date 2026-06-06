@@ -1,7 +1,7 @@
 # 保持构建上下文极小：权重在构建内部拉取，不拷进来。
 
 # 配置/密钥（绝不烤进镜像）
-config.env
+config
 *.local
 .env
 
@@ -11,6 +11,10 @@ README.md
 .git
 .gitignore
 .gitkeep
+
+# Cloud Build 编排文件（上传作 CB 源，但不进镜像构建上下文）
+cloudbuild.yaml
+smoke_check.py
 
 # 本地权重缓存（绝不进构建上下文）
 **/weights/

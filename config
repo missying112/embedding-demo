@@ -1,8 +1,6 @@
-# Embedding 部署 demo — 配置模板
+# Embedding 部署 demo — 配置
 # ----------------------------------------------------------------------------
-# 复制本文件为 config.env 并在运行脚本前填空：
-#     cp config.env.example config.env
-# 每个脚本都 source config.env；清单/脚本里零硬编码项目特定值。真实 config.env 被 gitignore。
+# 每个脚本都 source 本文件；清单/脚本里零硬编码项目特定值。无机密，随仓库入库。
 
 # --- GKE 集群（运行 workload 的项目）---------------------------------------
 PROJECT_ID=circlecat          # GKE 集群项目
@@ -35,8 +33,7 @@ LOCAL_PORT=8080               # 调用脚本中 kubectl port-forward 的本地�
 
 # --- 确认门（改云/集群的操作；默认 no）-------------------------------------
 CONFIRM_CREATE_AR=no          # 设 "yes" 让 build-and-push.sh 创建 AR 仓库
-CONFIRM_ENABLE_NAP=no         # 设 "yes" 让 setup-nap.sh 改集群级 NAP
 
 # --- 构建期填写的占位符 ----------------------------------------------------
 # 生产构建前必填：钉死的 Qwen3-Embedding-0.6B 权重 commit SHA。留空会得到不可复现镜像。
-WEIGHT_REVISION=
+WEIGHT_REVISION=97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3

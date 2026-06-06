@@ -1,6 +1,4 @@
-# syntax=docker/dockerfile:1
 # 把 Qwen3-Embedding-0.6B 权重烤进 TEI CPU 镜像：自包含、冷启动快（镜像 +~1.2GB）。
-# 不用 PVC 缓存：Spot 节点短命且可能换 zone，PVC 权重缓存是反模式。
 
 # Stage 1 — downloader：拉取钉死的权重快照。
 FROM python:3.12-slim AS downloader
@@ -8,21 +6,19 @@ FROM python:3.12-slim AS downloader
 # 钉权重 commit SHA 保证镜像可复现；构建期可覆盖 --build-arg WEIGHT_REVISION=<sha>。
 ARG WEIGHT_REVISION=97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
 
-# hf 是当前 CLI（旧 huggingface-cli 已弃用）。
-# TODO: 把 huggingface_hub[cli] 钉到具体版本（==x.y.z）以保证可复现。
-RUN pip install --no-cache-dir "huggingface_hub[cli]"
+# 钉 huggingface_hub 版本保证可复现；
+RUN pip install --no-cache-dir "huggingface_hub==1.18.0"
 
 # --local-dir 把权重铺到字面本地目录，供 runtime 用 --model-id 指向（须含 config.json）。
-# 模型是公开的，不要烤 HF_TOKEN。私有镜像可加 --build-arg HF_TOKEN= 与 --token "$HF_TOKEN"（仅构建期）。
 RUN hf download Qwen/Qwen3-Embedding-0.6B \
         --revision "${WEIGHT_REVISION}" \
         --local-dir /weights/Qwen3-Embedding-0.6B
 
 # Stage 2 — runtime：用 cpu-1.9 CPU 镜像。
-# TODO: 首次拉取后用 digest 钉死 base（FROM ...@sha256:...）；此处无 registry 访问，暂保留 tag。
-FROM ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+# base 钉 index digest 保证可复现（多架构 manifest，构建时按平台自动选子镜像）；
+FROM ghcr.io/huggingface/text-embeddings-inference:cpu-1.9@sha256:ad950d30878eceb72aaf32024d26fa2b1d04a75304fa0b4776b49aa1941fea07
 
-# 权重放 /models（/data、/tmp 会挂 emptyDir，放那会被遮蔽）。
+# 权重放 /models
 # COPY 保留 world-readable（0644/0755），让运行时的非 root UID 1000 能读。
 COPY --from=downloader /weights/Qwen3-Embedding-0.6B /models/Qwen3-Embedding-0.6B
 

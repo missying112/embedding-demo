@@ -1,6 +1,10 @@
-# 填好的真实配置，绝不入库（config.env.example 保留入库）
-config.env
-
 # 仅构建期使用的本地权重缓存
 **/weights/
 *.local
+
+# Python 运行/构建产物（绝不入库）
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/

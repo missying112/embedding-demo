@@ -1,0 +1,60 @@
+# cloudbuild.yaml — 在 Cloud Build 服务端构建 TEI+Qwen3 镜像、可选冒烟、并推送到 Artifact Registry。
+# 由 scripts/build-and-push.sh 经 `gcloud builds submit --config docker/cloudbuild.yaml` 调用，
+# 上传 demo/docker 作为构建上下文（容器内 /workspace），所有项目特定值经 --substitutions 透传。
+#
+# substitutions（由脚本传入）：
+#   _IMAGE_URI        滚动 tag 镜像 URI（<loc>-docker.pkg.dev/<proj>/<repo>/<name>:<tag>）
+#   _WEIGHT_REVISION  钉死的权重 commit SHA（转发为 build-arg）
+#   _RUN_SMOKE        "yes" 时执行服务端 warmup 冒烟，否则跳过
+
+steps:
+  # 1. 构建镜像（权重在 stage1 内拉取；转发 WEIGHT_REVISION）。
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    env:
+      - DOCKER_BUILDKIT=1   # 兑现 Dockerfile 的 `# syntax=docker/dockerfile:1` 指令。
+    args:
+      - build
+      - --build-arg
+      - WEIGHT_REVISION=$_WEIGHT_REVISION
+      - -t
+      - $_IMAGE_URI
+      - .
+
+  # 2. 可选服务端 warmup 冒烟（RUN_SMOKE=yes）。在 CB worker 的 CPU 上拉起刚构建的镜像，
+  #    经 cloudbuild 默认网络以主机名 "smoke" 访问，断言 1024 维非全零向量。失败即中止（不会 push）。
+  - id: smoke
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [ "$_RUN_SMOKE" != "yes" ]; then
+          echo "==> RUN_SMOKE != yes — skipping server-side smoke."
+          exit 0
+        fi
+        echo "==> Server-side smoke: starting container on 'cloudbuild' network"
+        docker run -d --network=cloudbuild --name smoke "$_IMAGE_URI" \
+          --model-id /models/Qwen3-Embedding-0.6B --auto-truncate
+        echo "==> Smoke assertions (poll /health, POST /v1/embeddings, assert 1024-dim non-zero)"
+        if ! docker run --rm --network=cloudbuild -v /workspace:/workspace \
+              python:3.12-slim python /workspace/smoke_check.py; then
+          echo "ERROR: smoke failed; last 50 lines of container log:" >&2
+          docker logs smoke 2>&1 | tail -n 50 >&2 || true
+          exit 1
+        fi
+
+# 所有 step 成功后推送（冒烟失败则到不了这一步）。Cloud Build 推送并记录 digest。
+images:
+  - $_IMAGE_URI
+
+options:
+  machineType: E2_HIGHCPU_8   # CPU 上 load 0.6B 模型较慢；可按需调（默认 e2-medium 偏慢）。
+
+timeout: 1800s                # 权重下载 + 构建 + 冒烟可能超过默认 600s。
+
+substitutions:
+  _IMAGE_URI: ''
+  _WEIGHT_REVISION: ''
+  _RUN_SMOKE: 'no'

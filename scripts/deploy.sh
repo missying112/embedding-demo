@@ -42,7 +42,7 @@ else
   echo "HINT: this deploy is CROSS-PROJECT (image in ${AR_PROJECT:-k8s-dev-437501}, cluster in ${PROJECT_ID})." >&2
   echo "      On ImagePullBackOff, the circlecat GKE node service account needs" >&2
   echo "      roles/artifactregistry.reader on ${AR_PROJECT:-k8s-dev-437501}." >&2
-  echo "      On Pending, suspect no Spot capacity / NAP not enabled." >&2
+  echo "      On Pending, suspect no Spot capacity." >&2
   echo "      On OOMKilled in describe, raise the memory limit." >&2
   exit 1
 fi

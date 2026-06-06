@@ -21,9 +21,8 @@ spec:
       automountServiceAccountToken: false
       # Spot 抢占通知约 25-30s，在此窗口内 drain。
       terminationGracePeriodSeconds: 25
-      # Spot 调度（字符串逐字）。
-      nodeSelector:
-        cloud.google.com/gke-spot: "true"
+      # 集群默认全 Spot，无需 nodeSelector 强制选节点；
+      # 但 Spot 节点带 NoSchedule 污点，此 toleration 必须保留，否则 Pod 一直 Pending。
       tolerations:
         - key: cloud.google.com/gke-spot
           operator: Equal
@@ -46,17 +45,22 @@ spec:
             - "--model-id"
             - "/models/Qwen3-Embedding-0.6B"
             - "--auto-truncate"
+            # 限制 warmup/批的 token 上限，削掉激活内存峰值（默认 16384 太大，单副本 demo 用不到）。
+            - "--max-batch-tokens"
+            - "4096"
           ports:
             # 镜像绑 PORT=80；CPU 上无 --dtype（float32）。
             - containerPort: 80
           resources:
+            # Autopilot：requests=limits 走 Guaranteed，内存被真正预留，加载峰值不再被 OOMKill。
+            # 8Gi:2vCPU = 4:1，落在 Autopilot 允许的内存:CPU 比 1:1–6.5:1 区间内
+            #（旧值 4Gi:615m 卡在 6.5:1 上限，故 Autopilot 自动改过 cpu）。
             requests:
-              memory: 4Gi
-              cpu: 615m
+              cpu: "2"
+              memory: 8Gi
             limits:
-              # limit>request：吸收 warmup 内存峰值，避免被 OOMKill。
-              memory: 6Gi
-              # CPU limit 不设，避免 warmup 被限流。
+              cpu: "2"
+              memory: 8Gi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
