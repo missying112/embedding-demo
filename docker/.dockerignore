@@ -1,0 +1,24 @@
+# 保持构建上下文极小：权重在构建内部拉取，不拷进来。
+
+# 配置/密钥（绝不烤进镜像）
+config.env
+*.local
+.env
+
+# 文档与 VCS 杂项
+README.md
+*.md
+.git
+.gitignore
+.gitkeep
+
+# 本地权重缓存（绝不进构建上下文）
+**/weights/
+**/*.safetensors
+.cache/
+
+# 编辑器/OS 杂物
+.DS_Store
+*.swp
+__pycache__/
+*.pyc

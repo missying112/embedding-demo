@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  # 命名空间由 kustomization.yaml 注入（tagging-dev）。
+  name: embedding-svc
+  labels:
+    app: embedding-tei
+spec:
+  type: ClusterIP
+  selector:
+    app: embedding-tei
+  ports:
+    # 调用方访问 http://embedding-svc/v1/embeddings。
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP

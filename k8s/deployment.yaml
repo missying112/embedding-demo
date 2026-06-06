@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # 命名空间不在此设；由 kustomization.yaml 注入（namespace: tagging-dev）。
+  name: embedding-tei
+  labels:
+    app: embedding-tei
+spec:
+  replicas: 1
+  # 单副本 demo：只留 2 个历史 ReplicaSet，保持整洁。
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: embedding-tei
+  template:
+    metadata:
+      labels:
+        app: embedding-tei
+    spec:
+      # workload 不调用 K8s API，关掉 SA token 自动挂载。
+      automountServiceAccountToken: false
+      # Spot 抢占通知约 25-30s，在此窗口内 drain。
+      terminationGracePeriodSeconds: 25
+      # Spot 调度（字符串逐字）。
+      nodeSelector:
+        cloud.google.com/gke-spot: "true"
+      tolerations:
+        - key: cloud.google.com/gke-spot
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      # 上游 TEI 镜像以 root 运行，必须钉显式非 root UID（仅 runAsNonRoot:true 会被 kubelet 拒）。
+      # /models 权重 world-readable，UID 1000 可读。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: embedding-tei
+          # 占位仓库名必须正好是 "embedding-tei"，以便 kustomize edit set image embedding-tei=<URI> 改写它。
+          image: embedding-tei:PLACEHOLDER
+          args:
+            - "--model-id"
+            - "/models/Qwen3-Embedding-0.6B"
+            - "--auto-truncate"
+          ports:
+            # 镜像绑 PORT=80；CPU 上无 --dtype（float32）。
+            - containerPort: 80
+          resources:
+            requests:
+              memory: 4Gi
+              cpu: 615m
+            limits:
+              # limit>request：吸收 warmup 内存峰值，避免被 OOMKill。
+              memory: 6Gi
+              # CPU limit 不设，避免 warmup 被限流。
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            # readOnlyRootFilesystem demo 锁为 false。
+            readOnlyRootFilesystem: false
+          # 探针打 GET /health:80。
+          startupProbe:
+            # 慢 CPU warmup 的宽裕预算：10s * 30 = 至多 5 分钟才杀 pod。门控 liveness，使其在 warmup 期间不触发。
+            httpGet:
+              path: /health
+              port: 80
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            periodSeconds: 20
+            failureThreshold: 3
+      # 权重无 volume/PVC（已烤入镜像）。
+      # 无 PodDisruptionBudget（对 Spot 回收无效）。
